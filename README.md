@@ -1,48 +1,66 @@
 # KV / Prefix Cache & LLM Inference
 
-KV／Prefix Cacheの効果と成立条件を中心に、ローカルLLMの推論性能や状態管理を検証しています。
+[日本語](#日本語) | [English](#english)
 
-vLLM・llama.cpp・Ollamaなどでさまざまな構成や手法を試し、キャッシュが効く条件・効かない条件、保存・復元、共有範囲、性能とメモリのトレードオフを調べています。計測結果は、環境・設定・手順・限界とともに公開しています。
+## 日本語
 
-その過程で見つけた不具合や改善点は、IssueやPull Requestを通じて各OSSへ還元しています。
+モデル自体の賢さではなく、「いかに速く・少ないメモリで・効率的に推論・サービングするか」をテーマに、ローカルLLMの推論最適化に取り組んでいます。キャッシュ再利用やランタイムの状態管理、計算処理の最適化といった内部挙動を検証・計測し、得られた知見や修正はOSSへ還元しています。
 
-## 主な検証
+### 取り組んでいること
 
-| テーマ | 調べていること | 公開リポジトリ |
-|---|---|---|
-| KV／Prefix Cacheの保存・復元 | 固定prefixの再計算と保存済みKVの復元による処理時間の違い | [ollama-prefill-kv-restore](https://github.com/ai-systems-notes/ollama-prefill-kv-restore) |
-| 投機的デコーディング・量子化 | MTP／D-Flashの速度、受理率、量子化・言語・workloadによる効果の違い | [consumer-gpu-llm-bench](https://github.com/CHIPMUNK-T0T/consumer-gpu-llm-bench) |
-| 制約下でのServing | CPU-only ARM64環境でのデプロイ、監視、更新・ロールバック、障害復旧 | [edge-llm-cpu-arm64](https://github.com/CHIPMUNK-T0T/edge-llm-cpu-arm64) |
-| カーネルと実ランタイムの性能 | CUDA／Tritonによる最適化と、実vLLM backendで効果が残る条件 | [cuda-kernel-engineering](https://github.com/CHIPMUNK-T0T/cuda-kernel-engineering) |
+- **KV / Prefix Cache の再利用とランタイム状態管理**：固定prefixの再計算と保存済みKV復元のトレードオフ、マルチモーダル入力を含む状態永続化、異常系での状態クリーンアップ
+- **推論の高速化・省メモリ化と性能診断**：投機的デコーディング（MTP／D-Flash）や量子化の速度・受理率・メモリ効率、および計算処理を含めた推論ボトルネックの定量分析
+- **制約環境での効率的な Serving**：コンシューマGPUやCPU-only ARM64環境における配備、監視、更新・ロールバック、障害復旧
+- **VLA / Physical AI モデルの言語理解と評価**：Vision-Language-Action（VLA）モデルにおける指示の言い換えへの頑健性や言語グラウンディングの検証
 
-## 検証からOSSへの改善
+### OSS Contributions（Merged）
 
-キャッシュの利用や状態の保存・復元を試す中で見つけた問題について、再現・修正・テスト・レビュー対応を行っています。
+実測や検証で見つけた推論ランタイムの状態管理・キャッシュ周りの課題を、設計・テスト・レビュー対応まで含めてupstreamへ還元しています。
 
-**マージ済み**
+- **llama.cpp（3 merged）**：マルチモーダルモデルにおけるslot状態保存・復元の設計実装（画像・音声入力対応、RTX 4070 / Qwen3.5-2B Q8_0・3,316トークン復元でプロンプト処理13.4倍・HTTP完了10.6倍を実測）、text-only復元拒否の修正、および復元失敗後に残るKV／recurrent stateのクリーンアップ修正
+- **vLLM（1 merged）**：KV Offloadにおいて互換性のないKVキャッシュレイアウト間での安全でないキャッシュ再利用を防止
 
-- [llama.cpp #25076](https://github.com/ggml-org/llama.cpp/pull/25076)：マルチモーダルモデルでtext-only slotの保存・復元が拒否される問題を修正
-- [llama.cpp #26640](https://github.com/ggml-org/llama.cpp/pull/26640)：画像・音声入力を含むslotの保存・復元に対応
-- [llama.cpp #27530](https://github.com/ggml-org/llama.cpp/pull/27530)：状態復元の失敗後に残るK/V・recurrent stateのクリーンアップを修正
+### 検証・計測のスタンス
 
-**提案中・未マージ**
+- キャッシュの有無や状態をそろえ、比較条件・環境・限界を明示する
+- TTFT、TPOT／ITL、throughput、受理率、メモリ使用量を目的に応じて追う
+- 観察した事実と原因の仮説を分け、効果が出なかった条件もそのまま残す
+- 単体の高速化が、実際の推論処理全体でも有効か確認する
 
-- [vLLM #55907](https://github.com/vllm-project/vllm/pull/55907)：異なるKVキャッシュレイアウト間でのキャッシュ再利用を防止
-- [Ollama #17953](https://github.com/ollama/ollama/pull/17953)：runner再読み込みをまたぐprefillキャッシュの永続化
+### 論文
 
-## 計測で重視すること
-
-- キャッシュの有無や状態をそろえ、比較条件を明示する
-- TTFT、TPOT／ITL、throughput、受理率、メモリ使用量を目的に応じて確認する
-- 観察した結果と原因の仮説を分ける
-- 改善が得られた条件と、効果が出なかった条件を残す
-- 単体の高速化が、実際の推論処理でも有効か確認する
+- *Composition-Conditioned Verification Diagnostics for Multi-Token-Prediction Speed: A Dose-Response Study in Japanese Generation* — **Findings of EACL 2027 採択**（筆頭著者）
+- [*Meaning Reaches Object Choice but Not Completion: Where Is a VLA Vulnerable to Landmark Synonyms?*](https://arxiv.org/abs/2611.24076) — **CoRL 2026 Workshop（TAG 2026）採択**（筆頭著者・[arXiv:2611.24076](https://arxiv.org/abs/2611.24076)）
 
 ## English
 
-I investigate the effects and operating conditions of KV and prefix caching in local LLM inference, including reuse, persistence, restoration, and sharing boundaries.
+Rather than model intelligence itself, I focus on how to serve and run local LLMs efficiently—faster and with less memory. I measure and investigate internal runtime behavior, including cache reuse, state management, and low-level compute optimization, and contribute fixes and findings back to upstream OSS.
 
-My experiments cover vLLM, llama.cpp, and Ollama, alongside speculative decoding, quantization, and constrained serving environments. I document configurations, measurements, and limitations, and contribute fixes or proposals upstream when these experiments reveal bugs or opportunities for improvement.
+### Focus Areas
+
+- **KV / Prefix Cache Reuse & Runtime State Management**: Trade-offs between fixed-prefix recomputation and saved KV restoration, multimodal slot state persistence, and failure-path state cleanup
+- **Faster, Lower-Memory Inference & Performance Diagnostics**: Quantitative analysis of speculative decoding (MTP / D-Flash), quantization, memory efficiency, and compute-level inference bottlenecks
+- **Efficient Serving Under Resource Constraints**: Deployment, monitoring, updates/rollback, and failure recovery on consumer GPUs and CPU-only ARM64 environments
+- **Language Grounding & Evaluation in VLA / Physical AI**: Evaluating paraphrase robustness and language grounding in Vision-Language-Action (VLA) models
+
+### Upstream OSS Contributions (Merged)
+
+When experiments reveal runtime state or caching issues, I contribute fixes upstream through reproduction, implementation, tests, and review.
+
+- **llama.cpp (3 merged)**: Designed and implemented multimodal slot state save/restore (image/audio support; measured 13.4× faster prompt processing and 10.6× faster completion HTTP request on RTX 4070 with Qwen3.5-2B Q8_0 over 3,316 tokens), fixed text-only slot restore rejection for multimodal models, and fixed residual KV/recurrent state cleanup after failed per-sequence restore
+- **vLLM (1 merged)**: Prevented unsafe cache reuse across incompatible KV-cache layouts in KV offload
+
+### Measurement Principles
+
+- Align cache states and explicitly document comparison conditions, setups, and limitations
+- Track TTFT, TPOT/ITL, throughput, acceptance rate, and memory usage according to the goal
+- Separate observed results from causal hypotheses, and record conditions where gains do not hold
+- Verify whether standalone speedups carry over to real end-to-end inference runtimes
+
+### Publications
+
+- *Composition-Conditioned Verification Diagnostics for Multi-Token-Prediction Speed: A Dose-Response Study in Japanese Generation* — **Accepted to Findings of EACL 2027** (First Author)
+- [*Meaning Reaches Object Choice but Not Completion: Where Is a VLA Vulnerable to Landmark Synonyms?*](https://arxiv.org/abs/2611.24076) — **Accepted to CoRL 2026 Workshop (TAG 2026)** (First Author, [arXiv:2611.24076](https://arxiv.org/abs/2611.24076))
 
 ## 記事・連絡先
 
